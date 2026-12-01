@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# персональные данные и выгрузки — не коммитим
+data/users.json
+data/bookings.json
+data/*.tmp
+logs/
+exports/
+
+.pytest_cache/

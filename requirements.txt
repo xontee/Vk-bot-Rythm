@@ -1,0 +1,6 @@
+vk_api>=11.10
+python-dotenv>=1.0
+tzdata>=2024.1
+
+# для разработки и тестов
+pytest>=8.0

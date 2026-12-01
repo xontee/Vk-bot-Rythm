@@ -1,0 +1,23 @@
+[
+  {
+    "id": "task",
+    "name": "Разбор задачи",
+    "minutes": 45,
+    "price": 1500,
+    "emoji": "🧩"
+  },
+  {
+    "id": "project",
+    "name": "Консультация по проекту",
+    "minutes": 60,
+    "price": 2000,
+    "emoji": "📁"
+  },
+  {
+    "id": "trial",
+    "name": "Пробное занятие",
+    "minutes": 30,
+    "price": 0,
+    "emoji": "🎓"
+  }
+]
