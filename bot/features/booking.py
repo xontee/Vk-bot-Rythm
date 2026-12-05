@@ -22,6 +22,29 @@ def service_by_id(service_id: str) -> dict | None:
     return None
 
 
+def is_blocked(day: date | str) -> bool:
+    """День закрыт администратором для записи."""
+    value = day.isoformat() if isinstance(day, date) else str(day)
+    return value in storage.load_blocks()
+
+
+def starts_at(record: dict) -> datetime | None:
+    """Дата и время начала записи или None, если данные повреждены."""
+    try:
+        return datetime.combine(
+            date.fromisoformat(record["date"]),
+            _parse_hm(record["time"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def is_upcoming(record: dict, now: datetime) -> bool:
+    """Запись ещё не началась — такие показываем в «Моих записях» и считаем в лимите."""
+    start = starts_at(record)
+    return start is not None and start > now
+
+
 def _intervals(items: list[dict], day: date) -> list[tuple[datetime, datetime]]:
     """Занятые интервалы на конкретный день (учитываем длительность услуг)."""
     intervals: list[tuple[datetime, datetime]] = []
@@ -47,6 +70,9 @@ def slots_for_day(
     items: list[dict] | None = None,
 ) -> list[str]:
     """Свободные слоты дня в формате «ЧЧ:ММ» с учётом графика и загруженности."""
+    if is_blocked(day):
+        return []
+
     schedule = schedule or storage.load_schedule()
     items = items if items is not None else storage.load_bookings()["items"]
 
@@ -94,19 +120,23 @@ def available_days(
     return result
 
 
-def upcoming_for_user(user_id: int) -> list[dict]:
-    """Активные записи пользователя, ближайшие первыми."""
+def upcoming_for_user(user_id: int, now: datetime | None = None) -> list[dict]:
+    """Активные записи пользователя, которые ещё не начались, ближайшие первыми."""
+    now = now or datetime.now()
     items = storage.load_bookings()["items"]
     active = [
         booking
         for booking in items
-        if booking.get("status") == "active" and booking.get("user_id") == user_id
+        if booking.get("status") == "active"
+        and booking.get("user_id") == user_id
+        and is_upcoming(booking, now)
     ]
     return sorted(active, key=lambda booking: (booking["date"], booking["time"]))
 
 
-def active_count(user_id: int) -> int:
-    return len(upcoming_for_user(user_id))
+def active_count(user_id: int, now: datetime | None = None) -> int:
+    """Сколько у пользователя ещё не начавшихся записей (для лимита)."""
+    return len(upcoming_for_user(user_id, now))
 
 
 def make_draft(service: dict, day: date, slot: str) -> dict:
@@ -134,10 +164,14 @@ def create(user: dict, draft: dict, now: datetime) -> tuple[dict | None, str | N
 
     def mutate(data: dict) -> tuple[dict | None, str | None]:
         items = data.setdefault("items", [])
+        if draft["date"] in storage.load_blocks():
+            return None, "blocked"
         mine = [
             booking
             for booking in items
-            if booking.get("status") == "active" and booking.get("user_id") == user["user_id"]
+            if booking.get("status") == "active"
+            and booking.get("user_id") == user["user_id"]
+            and is_upcoming(booking, now)
         ]
         if len(mine) >= limit:
             return None, "limit"
@@ -159,6 +193,7 @@ def create(user: dict, draft: dict, now: datetime) -> tuple[dict | None, str | N
             "time": draft["time"],
             "status": "active",
             "created_at": now.isoformat(timespec="seconds"),
+            "reminders": {},
         }
         items.append(booking)
         return booking, None
@@ -183,8 +218,52 @@ def cancel(booking_id: str, user_id: int) -> dict | None:
     return storage.modify_bookings(mutate)
 
 
-def find_user_booking(booking_id: str, user_id: int) -> dict | None:
-    for booking in upcoming_for_user(user_id):
+def find_user_booking(booking_id: str, user_id: int, now: datetime | None = None) -> dict | None:
+    for booking in upcoming_for_user(user_id, now):
         if booking["id"] == booking_id:
             return booking
     return None
+
+
+def by_id(booking_id: str, user_id: int | None = None) -> dict | None:
+    """Ищет запись по номеру; при user_id проверяет владельца."""
+    for booking in storage.load_bookings().get("items", []):
+        if booking.get("id") != booking_id:
+            continue
+        if user_id is not None and booking.get("user_id") != user_id:
+            continue
+        return booking
+    return None
+
+
+def mark_confirmed(booking_id: str, user_id: int) -> dict | None:
+    """Клиент нажал «Буду» в напоминании."""
+    def mutate(data: dict) -> dict | None:
+        for booking in data.get("items", []):
+            if (
+                booking.get("id") == booking_id
+                and booking.get("user_id") == user_id
+                and booking.get("status") == "active"
+            ):
+                booking["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
+                return booking
+        return None
+
+    return storage.modify_bookings(mutate)
+
+
+def mark_reminder(booking_id: str, kind: str, status: str) -> bool:
+    """Фиксирует, что напоминание отправлено или пропущено."""
+    def mutate(data: dict) -> bool:
+        for booking in data.get("items", []):
+            if booking.get("id") == booking_id and booking.get("status") == "active":
+                booking.setdefault("reminders", {})[kind] = status
+                return True
+        return False
+
+    return storage.modify_bookings(mutate)
+
+
+def is_confirmed(booking: dict) -> bool:
+    """Клиент уже подтвердил визит кнопкой «Буду»."""
+    return bool(booking.get("confirmed_at"))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import threading
 import time
 from typing import Iterator
 
@@ -20,20 +21,23 @@ class VkClient:
         self.api = self._session.get_api()
         self.longpoll = VkBotLongPoll(self._session, group_id)
         self._names: dict[int, str] = {}
+        # send и users.get вызываются и из LongPoll, и из потока напоминаний
+        self._api_lock = threading.Lock()
 
     def user_name(self, user_id: int) -> str:
         if user_id in self._names:
             return self._names[user_id]
         name = ""
         try:
-            info = self.api.users.get(user_ids=str(user_id), fields="first_name")[0]
+            with self._api_lock:
+                info = self.api.users.get(user_ids=str(user_id), fields="first_name")[0]
             name = (info.get("first_name") or "").strip()
         except Exception as exc:  # имя не критично для работы бота
             log.warning("Не удалось получить имя %s: %s", user_id, exc)
         self._names[user_id] = name
         return name
 
-    def send(self, peer_id: int, text: str, keyboard: dict | None = None) -> None:
+    def send(self, peer_id: int, text: str, keyboard: dict | None = None) -> bool:
         params = {
             "peer_id": peer_id,
             "message": text,
@@ -41,15 +45,19 @@ class VkClient:
         }
         if keyboard:
             params["keyboard"] = json.dumps(keyboard, ensure_ascii=False)
-        try:
-            self.api.messages.send(**params)
-        except Exception as exc:
-            log.error("Отправка не удалась (%s), повтор через секунду", exc)
-            time.sleep(1)
+        with self._api_lock:
             try:
                 self.api.messages.send(**params)
-            except Exception:
-                log.exception("Не удалось отправить сообщение %s", peer_id)
+                return True
+            except Exception as exc:
+                log.error("Отправка не удалась (%s), повтор через секунду", exc)
+                time.sleep(1)
+                try:
+                    self.api.messages.send(**params)
+                    return True
+                except Exception:
+                    log.exception("Не удалось отправить сообщение %s", peer_id)
+                    return False
 
     def listen(self) -> Iterator[tuple[int, int, str, str | None]]:
         """Отдаёт (peer_id, user_id, text, payload) входящих сообщений."""

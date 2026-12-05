@@ -42,6 +42,7 @@ def _all_keyboards() -> list[dict]:
         keyboards.confirm(),
         keyboards.my_bookings([fake_booking]),
         keyboards.cancel_confirm("R-1042"),
+        keyboards.reminder("R-1042"),
         keyboards.faq(faq_entries),
         keyboards.faq_answer(),
         keyboards.faq_free(),
@@ -50,7 +51,7 @@ def _all_keyboards() -> list[dict]:
     ]
 
 
-@pytest.mark.parametrize("index", range(13))
+@pytest.mark.parametrize("index", range(14))
 def test_keyboard_limits(data_dir, index):
     _assert_valid(_all_keyboards()[index])
 

@@ -20,8 +20,11 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Reply:
+    """Ответ бота. ``to_user_id`` задан только для уведомлений админу."""
+
     text: str
     keyboard: dict | None = None
+    to_user_id: int | None = None
 
 
 _GREETINGS = {
@@ -114,18 +117,33 @@ def _dispatch(profile, text, payload, now, admin_flag) -> list[Reply]:
 
 
 def _command(profile, text: str, now, admin_flag: bool) -> list[Reply]:
-    command = text.split()[0].split("@")[0].casefold()
+    command, _, argument = text.partition(" ")
+    command = command.split("@")[0].casefold()
+    argument = argument.strip()
 
     if command in ("/start", "/menu"):
         return _greet(profile, now, admin_flag, count_visit=True)
     if command == "/help":
         profiles.reset_state(profile)
-        return [Reply(texts.help_text(storage.load_schedule()), keyboards.help_kb())]
+        return [
+            Reply(
+                texts.help_text(storage.load_schedule(), admin_flag),
+                keyboards.help_kb(),
+            )
+        ]
     if command == "/my":
-        return _my_bookings(profile, admin_flag)
+        return _my_bookings(profile, now, admin_flag)
     if command in ("/cancel", "/reset"):
         profiles.reset_state(profile)
         return [Reply(texts.reset_done(), keyboards.main_menu(admin_flag))]
+    if command in ("/free", "/block", "/unblock"):
+        if not admin_flag:
+            return [Reply(texts.admin_denied(), keyboards.main_menu(False))]
+        if command == "/free":
+            return _admin_free(profile, argument, now, admin_flag)
+        if command == "/block":
+            return _admin_block(profile, argument, now, admin_flag)
+        return _admin_unblock(profile, argument, now, admin_flag)
     if command == "/stats":
         if not admin_flag:
             return [Reply(texts.admin_denied(), keyboards.main_menu(False))]
@@ -147,12 +165,17 @@ def _action(profile, action: str, payload: dict, now, admin_flag: bool) -> list[
     if action in ("menu:book", "menu:services"):
         return _start_booking(profile, admin_flag)
     if action == "menu:my":
-        return _my_bookings(profile, admin_flag)
+        return _my_bookings(profile, now, admin_flag)
     if action == "menu:faq":
         return _faq_list(profile, admin_flag)
     if action == "menu:help":
         profiles.reset_state(profile)
-        return [Reply(texts.help_text(storage.load_schedule()), keyboards.help_kb())]
+        return [
+            Reply(
+                texts.help_text(storage.load_schedule(), admin_flag),
+                keyboards.help_kb(),
+            )
+        ]
     if action == "menu:stats":
         if not admin_flag:
             return [Reply(texts.admin_denied(), keyboards.main_menu(False))]
@@ -171,9 +194,12 @@ def _action(profile, action: str, payload: dict, now, admin_flag: bool) -> list[
         return _back(profile, now, admin_flag)
 
     if action == "cancel":
-        return _cancel_prompt(profile, payload.get("id", ""), admin_flag)
+        return _cancel_prompt(profile, payload.get("id", ""), now, admin_flag)
     if action == "cancel:yes":
-        return _cancel(profile, payload.get("id", ""), admin_flag)
+        return _cancel(profile, payload.get("id", ""), now, admin_flag)
+
+    if action == "rem:ok":
+        return _reminder_confirm(profile, payload.get("id", ""), admin_flag)
 
     if action == "faq":
         return _faq_answer(profile, payload.get("id", ""), admin_flag)
@@ -191,7 +217,7 @@ def _greet(profile, now, admin_flag: bool, count_visit: bool) -> list[Reply]:
     if count_visit:
         profile["visits"] = int(profile.get("visits", 0)) + 1
     profiles.reset_state(profile)
-    upcoming = booking.upcoming_for_user(profile["user_id"])
+    upcoming = booking.upcoming_for_user(profile["user_id"], now)
     nearest = upcoming[0] if upcoming else None
     return [
         Reply(
@@ -204,6 +230,49 @@ def _greet(profile, now, admin_flag: bool, count_visit: bool) -> list[Reply]:
 def _show_menu(profile, text: str, admin_flag: bool, keyboard: dict | None = None) -> list[Reply]:
     profiles.reset_state(profile)
     return [Reply(text, keyboard or keyboards.main_menu(admin_flag))]
+
+
+def _notify_admins(text: str) -> list[Reply]:
+    """Уведомления в личные сообщения администраторам из ADMIN_IDS."""
+    return [
+        Reply(text, to_user_id=admin_id)
+        for admin_id in sorted(config.get_settings().admin_ids)
+    ]
+
+
+def _admin_free(profile, argument: str, now, admin_flag: bool) -> list[Reply]:
+    if not argument:
+        return _show_menu(profile, texts.admin_free_usage(), admin_flag)
+    day = admin.parse_date_arg(argument, now)
+    if not day:
+        return _show_menu(profile, texts.admin_free_usage(), admin_flag)
+    if day < now.date():
+        return _show_menu(profile, texts.admin_date_past(), admin_flag)
+    if booking.is_blocked(day):
+        return _show_menu(profile, texts.admin_day_blocked(day), admin_flag)
+    return _show_menu(profile, texts.admin_free(day, admin.free_rows(day, now)), admin_flag)
+
+
+def _admin_block(profile, argument: str, now, admin_flag: bool) -> list[Reply]:
+    if not argument:
+        return _show_menu(profile, texts.admin_block_usage(admin.blocked_dates()), admin_flag)
+    day = admin.parse_date_arg(argument, now)
+    if not day:
+        return _show_menu(profile, texts.admin_block_usage(admin.blocked_dates()), admin_flag)
+    if day < now.date():
+        return _show_menu(profile, texts.admin_date_past(), admin_flag)
+    added, active = admin.block_day(day)
+    return _show_menu(profile, texts.admin_blocked(day, active, already=not added), admin_flag)
+
+
+def _admin_unblock(profile, argument: str, now, admin_flag: bool) -> list[Reply]:
+    if not argument:
+        return _show_menu(profile, texts.admin_block_usage(admin.blocked_dates()), admin_flag)
+    day = admin.parse_date_arg(argument, now)
+    if not day:
+        return _show_menu(profile, texts.admin_block_usage(admin.blocked_dates()), admin_flag)
+    removed = admin.unblock_day(day)
+    return _show_menu(profile, texts.admin_unblocked(day, removed), admin_flag)
 
 
 def _start_booking(profile, admin_flag: bool) -> list[Reply]:
@@ -225,7 +294,7 @@ def _select_service(profile, service_id: str, now, admin_flag: bool) -> list[Rep
         return _show_menu(profile, texts.unknown(), admin_flag)
 
     limit = int(storage.load_schedule().get("max_active_per_user", 2))
-    if booking.active_count(profile["user_id"]) >= limit:
+    if booking.active_count(profile["user_id"], now) >= limit:
         return _show_menu(profile, texts.limit_reached(limit), admin_flag)
 
     days = booking.available_days(service, now)
@@ -241,6 +310,8 @@ def _select_day(profile, day_iso: str, now, admin_flag: bool) -> list[Reply]:
     service = booking.service_by_id(ctx.get("service_id") or "")
     if not service:
         return _start_booking(profile, admin_flag)
+    if booking.is_blocked(day_iso):
+        return _show_menu(profile, texts.day_blocked(), admin_flag)
 
     days = booking.available_days(service, now)
     match = next(((day, slots) for day, slots in days if day.isoformat() == day_iso), None)
@@ -259,6 +330,8 @@ def _select_time(profile, slot: str, now, admin_flag: bool) -> list[Reply]:
     service = booking.service_by_id(ctx.get("service_id") or "")
     if not service or not ctx.get("date"):
         return _start_booking(profile, admin_flag)
+    if booking.is_blocked(ctx["date"]):
+        return _show_menu(profile, texts.day_blocked(), admin_flag)
 
     day = date.fromisoformat(ctx["date"])
     slots = booking.slots_for_day(day, int(service.get("minutes", 60)), now)
@@ -283,6 +356,8 @@ def _confirm_booking(profile, now, admin_flag: bool) -> list[Reply]:
     if error == "limit":
         limit = int(storage.load_schedule().get("max_active_per_user", 2))
         return _show_menu(profile, texts.limit_reached(limit), admin_flag)
+    if error == "blocked":
+        return _show_menu(profile, texts.day_blocked(), admin_flag)
     if error == "busy":
         slots = booking.slots_for_day(date.fromisoformat(draft["date"]), draft["minutes"], now)
         profiles.set_state(
@@ -291,28 +366,41 @@ def _confirm_booking(profile, now, admin_flag: bool) -> list[Reply]:
         return [Reply(texts.busy_slot(), keyboards.times(slots))]
 
     profiles.reset_state(profile)
-    return [Reply(texts.success(created), keyboards.main_menu(admin_flag))]
+    replies = [Reply(texts.success(created), keyboards.main_menu(admin_flag))]
+    replies.extend(_notify_admins(texts.admin_new_booking(created)))
+    return replies
 
 
-def _my_bookings(profile, admin_flag: bool) -> list[Reply]:
-    items = booking.upcoming_for_user(profile["user_id"])
+def _my_bookings(profile, now, admin_flag: bool) -> list[Reply]:
+    items = booking.upcoming_for_user(profile["user_id"], now)
     profiles.reset_state(profile)
     return [Reply(texts.my_bookings(items), keyboards.my_bookings(items))]
 
 
-def _cancel_prompt(profile, booking_id: str, admin_flag: bool) -> list[Reply]:
-    target = booking.find_user_booking(booking_id, profile["user_id"])
+def _cancel_prompt(profile, booking_id: str, now, admin_flag: bool) -> list[Reply]:
+    target = booking.find_user_booking(booking_id, profile["user_id"], now)
     if not target:
-        return _my_bookings(profile, admin_flag)
+        return _my_bookings(profile, now, admin_flag)
     return [Reply(texts.cancel_confirm(target), keyboards.cancel_confirm(booking_id))]
 
 
-def _cancel(profile, booking_id: str, admin_flag: bool) -> list[Reply]:
+def _cancel(profile, booking_id: str, now, admin_flag: bool) -> list[Reply]:
     cancelled = booking.cancel(booking_id, profile["user_id"])
     if not cancelled:
-        return _my_bookings(profile, admin_flag)
+        return _my_bookings(profile, now, admin_flag)
     profiles.reset_state(profile)
-    return [Reply(texts.cancelled(cancelled), keyboards.main_menu(admin_flag))]
+    replies = [Reply(texts.cancelled(cancelled), keyboards.main_menu(admin_flag))]
+    replies.extend(_notify_admins(texts.admin_cancelled(cancelled)))
+    return replies
+
+
+def _reminder_confirm(profile, booking_id: str, admin_flag: bool) -> list[Reply]:
+    """Клиент нажал «✅ Буду» в напоминании."""
+    confirmed = booking.mark_confirmed(booking_id, profile["user_id"])
+    profiles.reset_state(profile)
+    if not confirmed:
+        return [Reply(texts.reminder_missing(), keyboards.main_menu(admin_flag))]
+    return [Reply(texts.reminder_confirmed(confirmed), keyboards.main_menu(admin_flag))]
 
 
 def _faq_list(profile, admin_flag: bool) -> list[Reply]:

@@ -86,3 +86,37 @@ def load_schedule() -> dict:
 
 def load_faq() -> list[dict]:
     return read_json(config.data_path("faq.json"), [])
+
+
+# --- закрытые для записи дни ---------------------------------------------
+
+def load_blocks() -> list[str]:
+    """Даты в формате ISO, закрытые администратором."""
+    raw = read_json(config.data_path("blocks.json"), [])
+    if isinstance(raw, dict):
+        raw = raw.get("dates", [])
+    if not isinstance(raw, list):
+        return []
+    return sorted({item for item in raw if isinstance(item, str)})
+
+
+def add_block(day_iso: str) -> bool:
+    """Добавляет дату; возвращает False, если она уже была закрыта."""
+    def mutate(data: list) -> bool:
+        if day_iso in data:
+            return False
+        data.append(day_iso)
+        return True
+
+    return modify_json(config.data_path("blocks.json"), [], mutate)
+
+
+def remove_block(day_iso: str) -> bool:
+    """Открывает дату; возвращает False, если она не была закрыта."""
+    def mutate(data: list) -> bool:
+        if day_iso not in data:
+            return False
+        data.remove(day_iso)
+        return True
+
+    return modify_json(config.data_path("blocks.json"), [], mutate)

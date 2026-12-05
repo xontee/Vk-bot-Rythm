@@ -27,9 +27,12 @@ def run_bot() -> int:
         return 1
 
     # импорт здесь, чтобы --demo не требовал vk_api
+    from .reminders import ReminderWorker
     from .vk_client import VkClient
 
     client = VkClient(settings.token, settings.group_id)
+    reminders = ReminderWorker(client, settings.reminder_check_seconds)
+    reminders.start()
     log.info("Бот запущен: группа %s, часовой пояс %s", settings.group_id, settings.tz_name)
     print(f"Бот запущен. Группа {settings.group_id}. Остановка — Ctrl+C.")
 
@@ -38,10 +41,13 @@ def run_bot() -> int:
             log.info("Входящее от %s: %s", user_id, (text or "[кнопка]")[:100])
             replies = router.handle(user_id, text, raw_payload, name=client.user_name(user_id))
             for reply in replies:
-                client.send(peer_id, reply.text, reply.keyboard)
+                target = reply.to_user_id or peer_id
+                client.send(target, reply.text, reply.keyboard)
     except KeyboardInterrupt:
         print("\nБот остановлен.")
     except Exception:
         log.exception("Критическая ошибка в цикле LongPoll")
         return 1
+    finally:
+        reminders.stop()
     return 0

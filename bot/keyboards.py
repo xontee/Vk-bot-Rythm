@@ -130,6 +130,16 @@ def faq_free() -> dict:
     ])
 
 
+def reminder(booking_id: str) -> dict:
+    return keyboard([
+        [
+            button("✅ Буду", "rem:ok", "positive", id=booking_id),
+            button("❌ Не смогу", "cancel", "negative", id=booking_id),
+        ],
+        [button("📋 Мои записи", "menu:my")],
+    ])
+
+
 def help_kb() -> dict:
     return keyboard([
         [button("📅 Записаться", "menu:book", "primary")],

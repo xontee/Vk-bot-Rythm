@@ -32,6 +32,9 @@ def _flatten(keyboard: dict | None) -> list[dict]:
 
 
 def _render(reply: router.Reply, buttons: list[dict]) -> None:
+    if reply.to_user_id:
+        print(f"\n📣 Администратору (ID {reply.to_user_id}): {reply.text}\n")
+        return
     print(f"\n🤖 {reply.text}")
     if reply.keyboard:
         buttons[:] = _flatten(reply.keyboard)
@@ -58,18 +61,21 @@ def run_demo() -> None:
     print("=" * 64)
     print("  VK-бот «Ритм» — демо-режим без ВКонтакте")
     print("  Кнопки — номером или текстом. Сменить пользователя: /user Имя")
+    print("  Админ-команды в демо: /admin (включить или выключить)")
     print("  Выход: exit")
     print("=" * 64)
 
     name = input("\nКак вас зовут? (Enter — Анна): ").strip().strip("\ufeff") or "Анна"
     user_id = demo_user_id(name)
+    admin = False
     print(f"Вы вошли как {name} (ID {user_id}).")
     buttons: list[dict] = []
-    _show(router.handle(user_id, "/start", name=name), buttons)
+    _show(router.handle(user_id, "/start", name=name, is_admin=admin), buttons)
 
     while True:
         try:
-            raw = input(f"{name}: ").strip()
+            prompt = f"{name} (админ): " if admin else f"{name}: "
+            raw = input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             print("\nДо встречи!")
             break
@@ -79,13 +85,21 @@ def run_demo() -> None:
             print("До встречи!")
             break
 
+        if raw.casefold() in {"/admin", "админ"}:
+            admin = not admin
+            state = "включён" if admin else "выключен"
+            print(f"→ Админ-режим {state}. Команды: /stats, /free, /block, /unblock.")
+            _show(router.handle(user_id, "/start", name=name, is_admin=admin), buttons)
+            continue
+
         if raw.casefold().startswith("/user "):
             new_name = raw[6:].strip().strip("\ufeff")
             if new_name:
                 name = new_name
                 user_id = demo_user_id(name)
-                print(f"→ Теперь вы {name} (ID {user_id}).")
-                _show(router.handle(user_id, "/start", name=name), buttons)
+                admin = False
+                print(f"→ Теперь вы {name} (ID {user_id}), админ-режим выключен.")
+                _show(router.handle(user_id, "/start", name=name, is_admin=admin), buttons)
             continue
 
         payload = None
@@ -95,7 +109,7 @@ def run_demo() -> None:
             raw_payload = chosen.get("payload")
             payload = json.loads(raw_payload) if raw_payload else None
 
-        replies = router.handle(user_id, raw, payload, name=name)
+        replies = router.handle(user_id, raw, payload, name=name, is_admin=admin)
         if not replies:
             print("(бот промолчал)")
         else:

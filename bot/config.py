@@ -67,6 +67,7 @@ class Settings:
     admin_ids: frozenset[int]
     tz: tzinfo
     tz_name: str
+    reminder_check_seconds: int = 60
 
     def is_admin(self, user_id: int) -> bool:
         return user_id in self.admin_ids
@@ -76,12 +77,14 @@ def get_settings() -> Settings:
     load_env()
     tz_name = os.getenv("TZ", "Europe/Moscow").strip() or "Europe/Moscow"
     raw_group = os.getenv("GROUP_ID", "0").strip()
+    raw_interval = os.getenv("REMINDER_CHECK_SECONDS", "60").strip()
     return Settings(
         token=os.getenv("VK_TOKEN", "").strip(),
         group_id=int(raw_group) if raw_group.isdigit() else 0,
         admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
         tz=make_timezone(tz_name),
         tz_name=tz_name,
+        reminder_check_seconds=max(10, int(raw_interval)) if raw_interval.isdigit() else 60,
     )
 
 

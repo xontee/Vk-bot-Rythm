@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
@@ -113,7 +113,7 @@ def success(booking: dict) -> str:
         f"Услуга: {booking['service_name']}\n"
         f"Когда: {fmt_day(day)} в {booking['time']}\n"
         f"Стоимость: {fmt_price(booking['price'])}\n\n"
-        "Напомним за сутки до встречи. Если планы изменятся — "
+        "Напомним перед встречей. Если планы изменятся — "
         "«Мои записи» в меню, слот освободится."
     )
 
@@ -183,24 +183,41 @@ def faq_prompt() -> str:
     return "Напишите вопрос одним сообщением — поищу ответ в базе знаний."
 
 
-def help_text(schedule: dict) -> str:
+def help_text(schedule: dict, is_admin: bool = False) -> str:
     start = schedule.get("work_start", "10:00")
     end = schedule.get("work_end", "19:00")
-    return (
-        "ℹ️ Помощь\n\n"
-        "Что я умею:\n"
-        "• 📅 записывать на консультацию;\n"
-        "• 📋 показывать и отменять ваши записи;\n"
-        "• ❓ отвечать на частые вопросы;\n"
-        "• 💳 рассказывать про услуги и цены.\n\n"
-        "Команды:\n"
-        "/start — меню\n"
-        "/my — мои записи\n"
-        "/cancel — передумал\n"
-        "/help — эта справка\n\n"
-        f"Студия работает {workdays_note(schedule)}, {start}–{end} (МСК).\n"
-        "По сложным вопросам пишите администратору: @rhythm_admin"
-    )
+    lines = [
+        "ℹ️ Помощь",
+        "",
+        "Что я умею:",
+        "• 📅 записывать на консультацию;",
+        "• 📋 показывать и отменять ваши записи;",
+        "• ⏰ напоминать о встрече за сутки и за час;",
+        "• ❓ отвечать на частые вопросы;",
+        "• 💳 рассказывать про услуги и цены.",
+        "",
+        "Команды:",
+        "/start — меню",
+        "/my — мои записи",
+        "/cancel — передумал",
+        "/help — эта справка",
+    ]
+    if is_admin:
+        lines += [
+            "",
+            "Администратор:",
+            "/stats — статистика",
+            "/export — выгрузка CSV",
+            "/free 8 дек — свободное время на день",
+            "/block 8 дек — закрыть день",
+            "/unblock 8 дек — снова открыть день",
+        ]
+    lines += [
+        "",
+        f"Студия работает {workdays_note(schedule)}, {start}–{end} (МСК).",
+        "По сложным вопросам пишите администратору: @rhythm_admin",
+    ]
+    return "\n".join(lines)
 
 
 def unknown() -> str:
@@ -208,6 +225,176 @@ def unknown() -> str:
         "Не понял сообщение 🙃\n\n"
         "Я лучше всего понимаю кнопки и команды. "
         "Нажмите «Помощь», чтобы увидеть, что я умею."
+    )
+
+
+def reminder(booking: dict, kind: str, now: datetime) -> str:
+    """Текст напоминания за сутки (``24h``) или за час (``1h``)."""
+    day = date.fromisoformat(booking["date"])
+    start = datetime.combine(day, time.fromisoformat(booking["time"]))
+    minutes_left = int((start - now).total_seconds() // 60)
+
+    if kind == "1h":
+        title = "⏰ Консультация через час" if minutes_left > 45 else "⏰ Консультация совсем скоро"
+        when = f"сегодня в {booking['time']}"
+    else:
+        title = "⏰ Напоминание о консультации"
+        if day == now.date() + timedelta(days=1):
+            when = f"завтра в {booking['time']}"
+        elif day == now.date():
+            when = f"сегодня в {booking['time']}"
+        else:
+            when = f"{fmt_day(day)} в {booking['time']}"
+
+    return (
+        f"{title}\n\n"
+        f"Когда: {when}\n"
+        f"Услуга: {booking['service_name']}\n"
+        f"Номер записи: {booking['id']}\n\n"
+        "Всё в силе? Если не сможете — отмените запись, время достанется другому."
+    )
+
+
+def reminder_confirmed(booking: dict) -> str:
+    return (
+        "✅ Отлично, ждём вас!\n\n"
+        f"{fmt_booking_short(booking)}\n"
+        f"Номер записи: {booking['id']}"
+    )
+
+
+def reminder_missing() -> str:
+    return (
+        "Не нашёл активную запись — возможно, она уже отменена.\n\n"
+        "Откройте «Мои записи», чтобы проверить актуальные."
+    )
+
+
+def _admin_booking_lines(booking: dict) -> str:
+    return (
+        f"Номер: {booking['id']}\n"
+        f"Услуга: {booking['service_name']}\n"
+        f"Когда: {fmt_booking_short(booking)}\n"
+        f"Стоимость: {fmt_price(booking.get('price', 0))}"
+    )
+
+
+def admin_new_booking(booking: dict) -> str:
+    return (
+        "🔔 Новая запись\n\n"
+        f"{_admin_booking_lines(booking)}\n"
+        f"Клиент: {booking.get('user_name') or 'Клиент'} "
+        f"(vk.com/id{booking['user_id']})"
+    )
+
+
+def admin_cancelled(booking: dict) -> str:
+    return (
+        "🔕 Запись отменена\n\n"
+        f"{_admin_booking_lines(booking)}\n"
+        f"Клиент: {booking.get('user_name') or 'Клиент'} "
+        f"(vk.com/id{booking['user_id']})\n\n"
+        "Слот снова свободен."
+    )
+
+
+def _count_ru(value: int, one: str, few: str, many: str) -> str:
+    last_two = value % 100
+    last = value % 10
+    if 11 <= last_two <= 14:
+        word = many
+    elif last == 1:
+        word = one
+    elif 2 <= last <= 4:
+        word = few
+    else:
+        word = many
+    return f"{value} {word}"
+
+
+def _admin_date_hint(day: date) -> str:
+    return f"{day.day} {MONTHS[day.month - 1]}"
+
+
+def admin_free_usage() -> str:
+    return (
+        "🕒 Свободное время\n\n"
+        "Напишите дату после команды:\n"
+        "/free 8 дек\n"
+        "/free 2026-12-08\n"
+        "/free 08.12\n"
+        "/free завтра"
+    )
+
+
+def admin_date_past() -> str:
+    return "⛔ Эта дата уже прошла. Укажите сегодняшнюю или будущую."
+
+
+def admin_day_blocked(day: date) -> str:
+    return (
+        f"🔒 {fmt_day(day)} закрыт для записи.\n\n"
+        f"Открыть день: /unblock {_admin_date_hint(day)}"
+    )
+
+
+def admin_free(day: date, rows: list[tuple[dict, list[str]]]) -> str:
+    lines = [f"🕒 Свободное время: {fmt_day(day)}", ""]
+    for service, slots in rows:
+        title = (
+            f"{service.get('emoji', '•')} {service['name']} · "
+            f"{service.get('minutes', 60)} мин"
+        )
+        if slots:
+            lines.append(f"{title}\n{', '.join(slots)}")
+        else:
+            lines.append(f"{title}\n— нет свободных окон")
+        lines.append("")
+    lines.append(f"Закрыть день: /block {_admin_date_hint(day)}")
+    return "\n".join(lines).rstrip()
+
+
+def admin_block_usage(dates: list[date]) -> str:
+    lines = ["🔒 Закрытые дни", ""]
+    if dates:
+        for day in dates[:20]:
+            lines.append(f"• {fmt_day(day)} — /unblock {_admin_date_hint(day)}")
+        if len(dates) > 20:
+            lines.append(f"…и ещё {len(dates) - 20}")
+    else:
+        lines.append("Пока нет закрытых дней.")
+    lines += ["", "Закрыть день: /block 8 дек"]
+    return "\n".join(lines)
+
+
+def admin_blocked(day: date, active: int, already: bool) -> str:
+    head = (
+        f"🔒 {fmt_day(day)} уже закрыт."
+        if already
+        else f"🔒 {fmt_day(day)} закрыт для записи."
+    )
+    lines = [head, ""]
+    if active:
+        lines.append(
+            f"⚠️ На этот день уже {_count_ru(active, 'активная запись', 'активные записи', 'активных записей')}. "
+            "Они сохранятся — отменить их можно у клиента в «Мои записи»."
+        )
+    else:
+        lines.append("Новых записей на этот день не будет.")
+    lines += ["", f"Открыть снова: /unblock {_admin_date_hint(day)}"]
+    return "\n".join(lines)
+
+
+def admin_unblocked(day: date, removed: bool) -> str:
+    if not removed:
+        return f"🔓 {fmt_day(day)} и так открыт — в списке закрытых его нет."
+    return f"🔓 {fmt_day(day)} снова открыт для записи."
+
+
+def day_blocked() -> str:
+    return (
+        "🔒 Этот день закрыт администратором для записи.\n\n"
+        "Выберите другой день в «Записаться»."
     )
 
 

@@ -12,3 +12,4 @@ logs/
 exports/
 
 .pytest_cache/
+future_plan.md

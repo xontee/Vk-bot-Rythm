@@ -113,3 +113,43 @@ def test_active_limit(data_dir):
     record, error = booking.create(user, booking.make_draft(service, day, "12:00"), NOW)
     assert record is None
     assert error == "limit"
+
+
+def test_past_bookings_are_not_upcoming(data_dir):
+    service = _service("trial")
+    user = _user()
+    past, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 11, 30), "10:00"), NOW
+    )
+    future, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 2), "10:00"), NOW
+    )
+
+    ids = [item["id"] for item in booking.upcoming_for_user(user["user_id"], NOW)]
+
+    assert past["id"] not in ids
+    assert ids == [future["id"]]
+
+
+def test_started_booking_is_not_upcoming(data_dir):
+    service = _service("trial")
+    user = _user()
+    booking.create(user, booking.make_draft(service, date(2026, 12, 1), "10:00"), NOW)
+
+    later = datetime(2026, 12, 1, 10, 1)
+    assert booking.upcoming_for_user(user["user_id"], later) == []
+
+
+def test_past_bookings_do_not_count_towards_limit(data_dir):
+    service = _service("trial")
+    user = _user()
+    for day, slot in ((date(2026, 11, 29), "10:00"), (date(2026, 11, 30), "11:00")):
+        assert booking.create(user, booking.make_draft(service, day, slot), NOW)[1] is None
+
+    record, error = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 1), "10:00"), NOW
+    )
+
+    assert error is None
+    assert record is not None
+    assert booking.active_count(user["user_id"], NOW) == 1

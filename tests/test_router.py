@@ -87,6 +87,37 @@ def test_my_bookings_and_cancel(data_dir):
     assert booking.upcoming_for_user(1) == []
 
 
+def test_my_bookings_hides_past_records(data_dir):
+    user = {"user_id": 1, "first_name": "Анна"}
+    service = booking.service_by_id("task")
+    past, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 11, 30), "10:00"), NOW
+    )
+    future, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 2), "10:00"), NOW
+    )
+
+    mine = router.handle(1, "/my", now=NOW)
+
+    assert future["id"] in mine[0].text
+    assert past["id"] not in mine[0].text
+
+
+def test_past_bookings_do_not_hit_limit(data_dir):
+    user = {"user_id": 1, "first_name": "Анна"}
+    service = booking.service_by_id("task")
+    for slot in ("10:00", "11:00"):
+        booking.create(
+            user, booking.make_draft(service, date(2026, 11, 30), slot), NOW
+        )
+
+    router.handle(1, "", {"a": "menu:book"}, now=NOW)
+    reply = router.handle(1, "", {"a": "bk:svc", "id": "task"}, now=NOW)
+
+    assert "У вас уже" not in reply[0].text
+    assert "Выберите удобный день" in reply[0].text
+
+
 def test_typed_button_label_works(data_dir):
     replies = router.handle(1, "Записаться", now=NOW)
     assert "Услуги и цены" in replies[0].text
@@ -128,3 +159,67 @@ def test_back_from_time_keeps_service(data_dir):
 
     back = router.handle(1, "", {"a": "back"}, now=NOW)
     assert "Выберите удобный день" in back[0].text
+
+
+def _book_first_slot() -> list:
+    router.handle(1, "/start", name="Анна", now=NOW)
+    router.handle(1, "", {"a": "menu:book"}, now=NOW)
+    router.handle(1, "", {"a": "bk:svc", "id": "task"}, now=NOW)
+    router.handle(1, "", {"a": "bk:day", "d": "2026-12-01"}, now=NOW)
+    router.handle(1, "", {"a": "bk:time", "t": "10:00"}, now=NOW)
+    return router.handle(1, "", {"a": "bk:ok"}, now=NOW)
+
+
+def test_admin_gets_new_booking_notification(data_dir, monkeypatch):
+    monkeypatch.setenv("ADMIN_IDS", "777")
+
+    replies = _book_first_slot()
+
+    admin = [reply for reply in replies if reply.to_user_id == 777]
+    assert len(admin) == 1
+    assert "Новая запись" in admin[0].text
+    assert "R-1042" in admin[0].text
+    assert "Анна" in admin[0].text
+    assert admin[0].keyboard is None
+
+
+def test_admin_gets_cancel_notification(data_dir, monkeypatch):
+    monkeypatch.setenv("ADMIN_IDS", "777")
+    user = {"user_id": 1, "first_name": "Анна"}
+    service = booking.service_by_id("task")
+    record, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 1), "10:00"), NOW
+    )
+
+    replies = router.handle(1, "", {"a": "cancel:yes", "id": record["id"]}, now=NOW)
+
+    admin = [reply for reply in replies if reply.to_user_id == 777]
+    assert len(admin) == 1
+    assert "отменена" in admin[0].text
+    assert record["id"] in admin[0].text
+
+
+def test_reminder_confirm_marks_visit(data_dir):
+    user = {"user_id": 1, "first_name": "Анна"}
+    service = booking.service_by_id("task")
+    record, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 1), "10:00"), NOW
+    )
+
+    replies = router.handle(1, "", {"a": "rem:ok", "id": record["id"]}, now=NOW)
+
+    assert "ждём вас" in replies[0].text
+    assert booking.by_id(record["id"])["confirmed_at"]
+
+
+def test_reminder_confirm_checks_owner(data_dir):
+    user = {"user_id": 1, "first_name": "Анна"}
+    service = booking.service_by_id("task")
+    record, _ = booking.create(
+        user, booking.make_draft(service, date(2026, 12, 1), "10:00"), NOW
+    )
+
+    replies = router.handle(2, "", {"a": "rem:ok", "id": record["id"]}, now=NOW)
+
+    assert "Не нашёл" in replies[0].text
+    assert "confirmed_at" not in booking.by_id(record["id"])
